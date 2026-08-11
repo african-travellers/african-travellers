@@ -1,0 +1,731 @@
+// African Travellers OS — data model
+// MVP runs on SQLite; switch provider to "postgresql" for production.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id           String   @id @default(cuid())
+  name         String
+  country      String // ISO 3166-1 alpha-2, e.g. "KE"
+  baseCurrency String // ISO 4217, e.g. "KES"
+  logoPath     String? // relative path under public/uploads
+  // Sub-org tree (phase-2 stub): parentId links a subsidiary to its holding
+  // org. Aggregation across subsidiaries is READ-scoped only — row security
+  // across tenants belongs to the Postgres + SSO hardening milestone.
+  parentId    String?
+  parent      Organization?  @relation("OrgTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children    Organization[] @relation("OrgTree")
+  consolidate Boolean @default(false) // roll child-org rows into parent exports
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @default(now()) @updatedAt
+
+  users         User[]
+  policy        TravelPolicy?
+  perDiemRates  PerDiemRate[]
+  trips         Trip[]
+  notifications Notification[]
+  departments   Department[]
+  auditLogs     AuditLog[]
+  expenseReports ExpenseReport[]
+  glMappings    GlMapping[]
+  sosAlerts     SosAlert[]
+  documents     TravelDocument[]
+  visaApplications VisaApplication[]
+  virtualCards  VirtualCard[]
+  tripTemplates TripTemplate[]
+  customRoles   CustomRole[]
+
+  @@index([parentId])
+}
+
+enum Role {
+  ADMIN
+  TRAVEL_MANAGER
+  APPROVER
+  TRAVELLER
+}
+
+enum PayoutMethod {
+  BANK_TRANSFER
+  MPESA
+  MTN_MOMO
+  AIRTEL_MONEY
+}
+
+model User {
+  id           String       @id @default(cuid())
+  orgId        String
+  org          Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  email        String       @unique
+  passwordHash String
+  name         String
+  role         Role         @default(TRAVELLER)
+  grade        String? // e.g. "Senior Manager", "Analyst"
+  payoutMethod PayoutMethod @default(BANK_TRANSFER)
+  payoutPhone  String? // mobile money number
+  // Duty-of-care documents: warn before these lapse (dashboard + team page).
+  passportExpiry  DateTime?
+  passportCountry String? // ISO-2 nationality used for visa corridor checks
+  isActive        Boolean @default(true)
+  mfaSecret       String? // base32 TOTP secret; null = MFA off
+  managerId       String? // line manager (approval routing / notifications)
+  customRoleId    String?
+  customRole      CustomRole? @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+  departmentId    String?
+  department      Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @default(now()) @updatedAt
+
+  trips         Trip[]         @relation("requester")
+  approvals     TripApproval[]
+  expenses      Expense[]
+  notifications Notification[]
+  expenseReports ExpenseReport[] @relation("expenseReports")
+  attendees     TripAttendee[]
+  amendments    TripAmendment[]
+documents     TravelDocument[]
+    visaApplications VisaApplication[]
+virtualCards  VirtualCard[]
+  tripTemplates TripTemplate[]
+  devices       Device[]
+  }
+
+model TravelPolicy {
+  id                   String       @id @default(cuid())
+  orgId                String       @unique
+  org                  Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  // All amounts in org base currency, stored as whole units.
+  autoApproveThreshold Int          @default(500)
+  maxFlightCost        Int          @default(1500)
+  maxHotelPerNight     Int          @default(200)
+  minAdvanceDays       Int          @default(3)
+  // Approval chain depth: 1 = any approver decides; 2 = approver first, then a
+  // final sign-off by an ADMIN or TRAVEL_MANAGER (finance).
+  approvalLevels       Int          @default(1)
+  // Tax defaults: prefill tax fields from the destination country TaxRule on
+  // expense capture; taxFromReference=false skips the prefill.
+  taxFromReference  Boolean        @default(true)
+  taxRecorded       Boolean        @default(false)
+  // Duty of care defaults.
+  checkInIntervalDays Int        @default(1)
+  checkInGraceHours   Int        @default(8)
+requireInsurance     Boolean      @default(true)
+  blockHighRiskDestinations Boolean @default(false)
+  // Manager-first routing: when true, the requester's line manager is the
+  // first approval face (fallback to the org approver set when no chain).
+  managerApprovalRequired Boolean @default(false)
+  updatedAt            DateTime     @updatedAt
+}
+
+// Per diem daily rate by destination city tier, in org base currency.
+model PerDiemRate {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  tier      Int // 1 = major hub, 2 = secondary city, 3 = other
+  dailyRate Int
+
+  @@unique([orgId, tier])
+}
+
+// Reusable trip blueprint: "Start trip from template" pre-fills the request
+// form; recurrence scheduling is a stubbed TODO in the job loop.
+model TripTemplate {
+    id                     String   @id @default(cuid())
+    orgId                  String
+    org                    Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+    name                   String
+    purpose                String
+    originCity             String
+    originCountry          String
+    destinationCity        String
+    destinationCountry     String
+    destinationTier        Int      @default(2)
+    estFlightCost          Float    @default(0)
+    estHotelCost           Float    @default(0)
+    estGroundCost          Float    @default(0)
+    currency               String
+    defaultStartOffsetDays Int      @default(5)
+    defaultDurationDays    Int      @default(3)
+    attendanceRoles        String?
+    creatorId              String
+    creator                User      @relation(fields: [creatorId], references: [id], onDelete: Restrict)
+    createdAt              DateTime @default(now())
+    updatedAt              DateTime @default(now()) @updatedAt
+  
+    @@index([orgId])
+  }
+
+// Org-defined permission bundles layered over the seeded Role matrix.
+// permissions is a CSV of Permission keys (see src/lib/session.ts).
+model CustomRole {
+  id          String       @id @default(cuid())
+  orgId       String
+  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name        String
+  permissions String // CSV grants, e.g. "trips.approve,expense.report.manage"
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @default(now()) @updatedAt
+
+  users User[]
+
+  @@unique([orgId, name])
+}
+
+enum TripStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+model Trip {
+  id                 String       @id @default(cuid())
+  orgId              String
+  org                Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  requesterId        String
+  requester          User         @relation("requester", fields: [requesterId], references: [id], onDelete: Cascade)
+  purpose            String
+  originCity         String
+  originCountry      String // ISO alpha-2
+  destinationCity    String
+  destinationCountry String // ISO alpha-2
+  destinationTier    Int          @default(2)
+  startDate          DateTime
+  endDate            DateTime
+  // Estimated costs in the currency below.
+  currency           String
+  estFlightCost      Float        @default(0)
+  estHotelCost       Float        @default(0)
+  estGroundCost      Float        @default(0)
+  status             TripStatus   @default(PENDING_APPROVAL)
+  policyFlags        String       @default("") // newline-separated policy violation notes
+  autoApproved       Boolean      @default(false)
+  // Which approval level the trip is waiting on (1-based; meaningful while PENDING_APPROVAL).
+  approvalStage      Int          @default(1)
+  emergencyContact   String? // name + phone reachable during the trip
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @default(now()) @updatedAt
+
+  reconciledAt DateTime? // finance close-out: actuals settled against advances
+
+  // Duty of care: acknowledgement + health/insurance context.
+  advisoryAckAt      DateTime? // traveller acknowledged the destination advisory
+  healthNotes        String? // pre-existing conditions / traveller health context
+  vaccinationsRequired String?
+  insuranceProvider  String?
+  insuranceReference String?
+  insuranceVerifiedAt DateTime?
+
+  approvals TripApproval[]
+  expenses  Expense[]
+  advances  Advance[]
+  bookings  Booking[]
+  report    ExpenseReport?
+  attendees TripAttendee[]
+  checkIns  TripCheckIn[]
+  sosAlerts SosAlert[]
+  amendments TripAmendment[]
+  visaApplications VisaApplication[]
+}
+
+// An attendee shares a trip's bookings and approval chain; the requester is
+// always present as role REQUESTER. Allocations split the trip's estimated
+// cost buckets across attendees.
+model TripAttendee {
+  id               String   @id @default(cuid())
+  tripId           String
+  trip             Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role             String   @default("ATTENDEE") // REQUESTER | ATTENDEE
+  allocatedFlight  Float? // in trip.currency
+  allocatedHotel   Float?
+  allocatedGround  Float?
+  currency         String
+  departmentId     String?
+  department       Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@unique([tripId, userId])
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+}
+
+model TripApproval {
+  id         String           @id @default(cuid())
+  tripId     String
+  trip       Trip             @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  approverId String
+  approver   User             @relation(fields: [approverId], references: [id], onDelete: Cascade)
+  decision   ApprovalDecision
+  comment    String?
+  createdAt  DateTime         @default(now())
+}
+
+enum ExpenseCategory {
+  FLIGHT
+  ACCOMMODATION
+  GROUND_TRANSPORT
+  MEALS
+  VISA_FEES
+  COMMUNICATION
+  OTHER
+}
+
+model Expense {
+  id        String          @id @default(cuid())
+  tripId    String
+  trip      Trip            @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  ExpenseCategory
+  amount    Float
+  currency  String
+  convertedAmount Float? // amount in org base currency at capture time
+  note      String?
+  receiptPath String? // relative path under public/uploads
+  reportId  String? // owning expense report, if bundled
+  report    ExpenseReport? @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  // Tax metadata for VAT/withholding-aware reporting (base-currency derived values).
+  taxRate       Float? // e.g. 0.16 for 16% VAT
+  taxAmount     Float? // tax portion in converted (base) terms
+  taxInclusive  Boolean @default(true) // whether amount already includes tax
+  taxSource     String? // VAT | WITHHOLDING | NONE
+  // Receipt OCR snapshot (JSON) and match status vs the user-entered amount.
+  ocrData        String? // JSON snapshot from OCR extract
+  ocrStatus      String  @default("NONE") // NONE | EXTRACTED | MISMATCH
+  receiptMatches Boolean @default(false) // OCR total within 2% of entered amount
+  attendeeId    String? // which attendee this expense belongs to (null = requester)
+  createdAt DateTime        @default(now())
+
+  @@index([reportId])
+  @@index([attendeeId])
+}
+
+enum AdvanceStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum ExpenseReportStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+  REIMBURSED
+}
+
+// Cash advance against an approved trip (per-diem culture: travellers often
+// receive funds before departure via mobile money or bank transfer).
+model Advance {
+  id          String        @id @default(cuid())
+  tripId      String
+  trip        Trip          @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  requesterId String
+  amount      Float
+  currency    String
+  note        String?
+  status      AdvanceStatus @default(REQUESTED)
+  decidedById String?
+  attendeeId  String? // which attendee the advance is for (null = requester)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @default(now()) @updatedAt
+
+  payouts Payout[]
+
+  @@index([attendeeId])
+}
+
+// A confirmed flight/hotel selection on a trip. `provider` identifies the
+// inventory source — "MOCK" today, "DUFFEL"/"AMADEUS" when live search ships.
+model Booking {
+  id         String   @id @default(cuid())
+  tripId     String
+  trip       Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  bookedById String
+  kind       String // FLIGHT | HOTEL
+  provider   String   @default("MOCK")
+  reference  String // provider booking/offer reference
+  summary    String // human-readable, e.g. "KQ 512 · NBO → DKR · 08:40 direct"
+  amount     Float
+  currency   String
+  status     String   @default("BOOKED") // BOOKED | CANCELLED
+  createdAt  DateTime @default(now())
+}
+
+// Queued outbound email notifications. A dispatcher (cron/worker) marks rows
+// SENT once delivered via the org's SMTP/WhatsApp provider; until then the
+// in-app notification remains the source of truth.
+model EmailOutbox {
+    id        String   @id @default(cuid())
+    orgId     String
+    toEmail   String
+    subject   String
+    body      String
+    type      String   @default("EMAIL") // EMAIL | PUSH
+    toToken   String? // device push token when type = PUSH
+    status    String   @default("PENDING") // PENDING | SENT | FAILED
+    error     String?
+    createdAt DateTime @default(now())
+    sentAt    DateTime?
+  }
+
+  // Mobile push device registration (Expo). One row per user+token.
+  model Device {
+    id         String   @id @default(cuid())
+    orgId      String
+    userId     String
+    user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+    token      String   // expo push token
+    platform   String?  // ios | android | web
+    lastSeenAt DateTime @default(now())
+    createdAt  DateTime @default(now())
+  
+    @@unique([userId, token])
+    @@index([orgId])
+  }
+
+// Cost centers for finance attribution and budgets.
+model Department {
+  id            String       @id @default(cuid())
+  orgId         String
+  org           Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name          String
+  glCode        String? // general-ledger / cost-center code for accounting export
+  monthlyBudget Int? // base currency, whole units
+  users         User[]
+  glMappings    GlMapping[]
+  attendees     TripAttendee[]
+
+  @@unique([orgId, name])
+}
+
+// One-time tokens for member invitations and password resets.
+model AuthToken {
+  id        String    @id @default(cuid())
+  token     String    @unique
+  userId    String
+  purpose   String // INVITE | RESET
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+}
+
+// A money-movement attempt for an approved advance.
+// provider: MANUAL (recorded outside the system) | MPESA | MTN_MOMO
+model Payout {
+  id        String   @id @default(cuid())
+  advanceId String
+  advance   Advance  @relation(fields: [advanceId], references: [id], onDelete: Cascade)
+  provider  String
+  reference String? // provider transaction id
+  status    String   @default("PENDING") // PENDING | SENT | FAILED | MANUAL
+  error     String?
+  createdAt DateTime @default(now())
+}
+
+// A traveller-bundled expense report (expense-report -> approval -> reimbursement).
+// Line items are the trip's Expense rows linked via Expense.reportId.
+// Totals are snapshotted at submit time so decided reports are immutable.
+model ExpenseReport {
+  id            String              @id @default(cuid())
+  orgId         String
+  org           Organization        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  tripId        String   @unique
+  trip          Trip                @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  requesterId   String
+  requester     User                @relation("expenseReports", fields: [requesterId], references: [id], onDelete: Cascade)
+  status        ExpenseReportStatus @default(DRAFT)
+  note          String?
+  // Snapshot (base currency) frozen at submit; recomputed live while DRAFT.
+  policyFlags        String @default("")
+  totalAmount        Float  @default(0)
+  perDiemEntitlement Float  @default(0)
+  advancesPaid       Float  @default(0)
+  balance            Float  @default(0) // per-diem + advances - spend; >0 = owed to traveller
+  currency           String
+  submittedAt        DateTime?
+  decidedById        String?
+  decidedAt          DateTime?
+  decisionNote       String?
+  reimbursedAt       DateTime?
+  reimbursementReference String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @default(now()) @updatedAt
+
+  expenses       Expense[]
+  reimbursements Reimbursement[]
+
+  @@index([orgId, status])
+  @@index([tripId])
+}
+
+// Money movement for an approved expense report balance settlement.
+model Reimbursement {
+  id        String   @id @default(cuid())
+  reportId  String
+  report    ExpenseReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  amount    Float
+  currency  String
+  provider  String   @default("MANUAL") // MANUAL | MPESA | MTN_MOMO
+  reference String? // provider transaction id
+  status    String   @default("PENDING") // PENDING | SENT | FAILED | MANUAL
+  error     String?
+  createdAt DateTime @default(now())
+}
+
+// Admin-issued corporate spend card (stub issuer today; extension point for a
+// KE/UAE/UK fintech partner). status: ACTIVE | FROZEN | CLOSED | PENDING.
+model VirtualCard {
+  id         String   @id @default(cuid())
+  orgId      String
+  org        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider   String   @default("STUB")
+  externalId String? // provider card id
+  last4      String? // for display (never full PAN)
+  status     String   @default("PENDING") // ACTIVE | FROZEN | CLOSED | PENDING
+  spendLimit Float? // base currency
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime?
+
+  @@index([orgId, status])
+}
+
+// Append-only audit trail of sensitive actions.
+model AuditLog {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actorId   String?
+  actorName String
+  action    String // e.g. TRIP_APPROVED, POLICY_UPDATED, MEMBER_ADDED, LOGIN, PAYOUT_SENT
+  detail    String
+  createdAt DateTime     @default(now())
+
+  @@index([orgId, createdAt])
+}
+
+// Cached live FX rates (units per USD).
+model FxRate {
+  currency  String   @id
+  perUsd    Float
+  fetchedAt DateTime @default(now())
+}
+
+enum VisaRule {
+  VISA_FREE
+  VISA_ON_ARRIVAL
+  E_VISA
+  VISA_REQUIRED
+}
+
+// In-app notifications (trip submitted/decided, document expiry warnings).
+model Notification {
+  id        String       @id @default(cuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId    String // recipient
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String // TRIP_SUBMITTED | TRIP_APPROVED | TRIP_REJECTED | DOCUMENT_EXPIRY
+  message   String
+  tripId    String? // optional deep link target
+  read      Boolean      @default(false)
+  createdAt DateTime     @default(now())
+
+  @@index([userId, read])
+}
+
+// Global reference data, not org-scoped.
+model VisaRequirement {
+  id               String   @id @default(cuid())
+  fromCountry      String // passport country, ISO alpha-2
+  toCountry        String // destination, ISO alpha-2
+  rule             VisaRule
+  maxStayDays      Int?
+  notes            String?
+  // Compliance workflow fields (Cat 4): application checklist + guidance.
+  documents        String? // comma-separated keys, e.g. "passport_6mo,invitation,photos"
+  processingDays   String? // e.g. "5-10 business days"
+  fees             String? // e.g. "US$60 (single entry)"
+  validityDays     Int? // days the visa is valid once issued
+  entryRestrictions String? // e.g. "e-visa must be printed before travel"
+  healthNote       String? // e.g. "Yellow fever certificate required on arrival"
+
+  @@unique([fromCountry, toCountry])
+}
+
+// Document vault: scans/records per traveller, with expiry alerts.
+// metadata holds extracted OCR fields later (see AI prompt) as JSON string.
+model TravelDocument {
+  id              String   @id @default(cuid())
+  orgId           String
+  org             Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type            String   @default("OTHER") // PASSPORT | VISA | VACCINATION | PERMIT | OTHER
+  documentCountry String? // issuing country, ISO alpha-2
+  documentNumber  String?
+  issueDate       DateTime?
+  expiryDate      DateTime?
+  issuePath       String? // upload path under /uploads
+  metadata        String? // JSON payload (OCR/extraction), optional
+  createdAt       DateTime @default(now())
+
+  @@index([orgId, userId])
+  @@index([type, expiryDate])
+}
+
+// Visa application tracking per corridor.
+// status: NOT_STARTED | DOCUMENTS_GATHERED | SUBMITTED | BIOMETRIC |
+//         PROCESSING | APPROVED | REFUSED | ISSUED | PICKUP
+model VisaApplication {
+  id                 String   @id @default(cuid())
+  orgId              String
+  org                Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId             String
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tripId             String?
+  trip               Trip?    @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  fromCountry        String
+  toCountry          String
+  status             String   @default("NOT_STARTED")
+  documentsChecklist String? // snapshot JSON of required documents keys
+  embassy            String?
+  appliedAt          DateTime?
+  expectedAt         DateTime?
+  decisionAt         DateTime?
+  notes              String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @default(now()) @updatedAt
+
+  @@index([orgId, status])
+  @@index([userId, toCountry])
+}
+
+// Per-destination entry guidance surfaced with visa info.
+model CountryEntry {
+  id                   String   @id @default(cuid())
+  country              String   @unique
+  healthNote           String?
+  currencyDeclarations String?
+  borderNotes          String?
+  riskNote             String?
+  lastCheckedAt        DateTime?
+  source               String?
+}
+
+// Global VAT/withholding reference keyed by country (ISO alpha-2). Used to
+// prefill tax fields on expense capture; seeded for the main trading corridors.
+model TaxRule {
+  id                  String   @id @default(cuid())
+  country             String   @unique
+  vatRate             Float    // e.g. 0.16 Kenya VAT
+  withholdingRate     Float?
+  withholdingApplies  String   @default("NONE") // NONE | DOMESTIC | INTERNATIONAL
+  effectiveFrom       DateTime?
+  notes               String?
+}
+
+// Per-org mapping of expense category -> GL account for accounting exports.
+model GlMapping {
+  id            String        @id @default(cuid())
+  orgId         String
+  org           Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  category      ExpenseCategory
+  glAccount     String
+  glDescription String?
+  departmentId  String?
+  department    Department?   @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  @@unique([orgId, category, departmentId])
+}
+
+// Scheduled "are you safe?" prompts against an approved/active trip.
+// scheduleKey: START | MID | END | DAY_N.
+model TripCheckIn {
+  id             String   @id @default(cuid())
+  tripId         String
+  trip           Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  userId         String
+  scheduleKey    String   @default("START") // START | MID | END | DAY_N
+  dueAt          DateTime
+  respondedAt    DateTime?
+  response       String?  // OK | NEEDS_HELP | NO_RESPONSE
+  reminderSentAt DateTime?
+
+  @@index([tripId])
+  @@index([dueAt])
+}
+
+// Emergency / SOS path. status: OPEN | RESOLVED.
+model SosAlert {
+  id           String   @id @default(cuid())
+  orgId        String
+  org          Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId       String
+  tripId       String?
+  trip         Trip?    @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  status       String   @default("OPEN") // OPEN | RESOLVED
+  detail       String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([orgId, status])
+}
+
+// Destination risk advisories (seeded demo data; editable by admins).
+// level: GREEN | YELLOW | ORANGE | RED.
+model TravelAdvisory {
+  id          String   @id @default(cuid())
+  country     String   @unique
+  level       String   @default("GREEN") // GREEN | YELLOW | ORANGE | RED
+  source      String   @default("ORG_MANUAL")
+  headline    String
+  detail      String?
+  publishedAt DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Health reference per destination country (vaccinations, malaria risk).
+model CountryHealthRequirement {
+  id           String  @id @default(cuid())
+  country      String  @unique
+  vaccinations String? // comma-separated, e.g. "Yellow fever, Typhoid"
+  malariaRisk  Boolean @default(false)
+  notes        String?
+}
+
+// Proposed change to an approved trip; applied through the same approval chain.
+// field: DATES | DESTINATION | COSTS | OTHER; status: PENDING | APPROVED | REJECTED.
+model TripAmendment {
+  id            String   @id @default(cuid())
+  tripId        String
+  trip          Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  requestedById String
+  requestedBy   User     @relation(fields: [requestedById], references: [id], onDelete: Cascade)
+  field         String
+  oldValue      String
+  newValue      String
+  reason        String
+  status        String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  decidedById   String?
+  decidedAt     DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([tripId, status])
+}

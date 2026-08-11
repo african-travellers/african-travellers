@@ -1,0 +1,86 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "username": "african-travellers-dev",
+  "model": "anthropic/claude-sonnet-4-6",
+  "small_model": "anthropic/claude-3-5-haiku-20241022",
+  "default_agent": "feature-developer",
+  "shell": "powershell.exe",
+  "logLevel": "INFO",
+  "autoupdate": "notify",
+  "snapshot": true,
+  "instructions": ["AGENTS.md", "CLAUDE.md"],
+  "skills": {
+    "paths": [".opencode/skills"]
+  },
+  "references": {
+    "project": {
+      "path": ".",
+      "description": "African Travellers OS codebase - use for all implementation details"
+    },
+    "prisma": {
+      "path": "prisma",
+      "description": "Database schema, migrations, seed data"
+    }
+  },
+  "agent": {
+    "feature-developer": {
+      "description": "Implements features for African Travellers OS - trips, expenses, policy, visa, team, dashboard",
+      "mode": "primary",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "allow", "bash": "allow" }
+    },
+    "bug-fixer": {
+      "description": "Fixes build failures, runtime errors, auth issues, type errors",
+      "mode": "primary",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "allow", "bash": "allow" }
+    },
+    "db-architect": {
+      "description": "Manages Prisma schema, migrations, indexes, query optimization",
+      "mode": "primary",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "allow", "bash": "allow" }
+    },
+    "code-reviewer": {
+      "description": "Enforces code patterns: Server Actions, Server Components, type safety, Tailwind v4",
+      "mode": "subagent",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "deny", "bash": "ask" }
+    },
+    "ui-ux-engineer": {
+      "description": "Builds Tailwind v4 components, accessibility, mobile responsiveness",
+      "mode": "subagent",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "allow", "bash": "ask" }
+    },
+    "test-engineer": {
+      "description": "Writes Vitest unit tests and Playwright E2E tests for critical flows",
+      "mode": "subagent",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "allow", "bash": "allow" }
+    },
+    "deployment-engineer": {
+      "description": "Configures Vercel, Docker, Prisma migrate deploy, env management",
+      "mode": "subagent",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "allow", "bash": "allow" }
+    },
+    "security-auditor": {
+      "description": "Reviews auth, JWT, middleware, dependencies for vulnerabilities",
+      "mode": "subagent",
+      "model": "anthropic/claude-sonnet-4-6",
+      "permission": { "edit": "deny", "bash": "ask" }
+    }
+  },
+  "permission": {
+    "read": "allow",
+    "edit": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "list": "allow",
+    "bash": { "npm *": "allow", "npx *": "allow", "git *": "allow", "*": "ask" },
+    "task": "allow",
+    "webfetch": "allow",
+    "websearch": "allow"
+  }
+}

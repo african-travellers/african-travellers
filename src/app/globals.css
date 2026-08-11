@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-brand-50: #fdf6ee;
+  --color-brand-100: #f8e8d4;
+  --color-brand-300: #e0aa78;
+  --color-brand-500: #c2703d;
+  --color-brand-600: #a85a2e;
+  --color-brand-700: #8a4726;
+  --color-brand-900: #4a2515;
+}
+
+body {
+  @apply bg-stone-50 text-stone-900 antialiased;
+}
+
+/*
+ * Dark theme.
+ * Tailwind v4 color utilities resolve via var(--color-*), so remapping the
+ * stone scale under .dark flips the whole app. Utilities that don't map
+ * 1:1 (bg-white, status-tint badges, brand text) get targeted overrides.
+ */
+.dark {
+  color-scheme: dark;
+
+  /* inverted stone scale */
+  --color-stone-50: #0c0a09;
+  --color-stone-100: #1c1917;
+  --color-stone-200: #2e2a27;
+  --color-stone-300: #4a453f;
+  --color-stone-400: #8d857c;
+  --color-stone-500: #aaa39a;
+  --color-stone-600: #cfc9c2;
+  --color-stone-700: #e2ddd7;
+  --color-stone-800: #efeae4;
+  --color-stone-900: #faf7f2;
+
+  /* brighter brand tones for dark surfaces */
+  --color-brand-50: #2a1d12;
+  --color-brand-100: #3b2718;
+  --color-brand-600: #c97a44;
+  --color-brand-700: #d9945f;
+}
+
+/* Cards & panels: bg-white is also used for text on buttons, so override the
+   utility rather than the variable. */
+.dark .bg-white {
+  background-color: #171412;
+}
+.dark .hover\:bg-stone-50:hover {
+  background-color: #211d1a;
+}
+
+/* Status/badge tints */
+.dark .bg-emerald-50 { background-color: rgb(6 78 59 / 0.35); }
+.dark .bg-emerald-100 { background-color: rgb(6 78 59 / 0.5); }
+.dark .text-emerald-600, .dark .text-emerald-700, .dark .text-emerald-800 { color: #6ee7b7; }
+.dark .bg-amber-50 { background-color: rgb(120 53 15 / 0.3); }
+.dark .bg-amber-100 { background-color: rgb(120 53 15 / 0.45); }
+.dark .text-amber-700, .dark .text-amber-800 { color: #fcd34d; }
+.dark .bg-red-100 { background-color: rgb(127 29 29 / 0.45); }
+.dark .text-red-600, .dark .text-red-700 { color: #fca5a5; }
+.dark .bg-sky-100 { background-color: rgb(12 74 110 / 0.5); }
+.dark .text-sky-800 { color: #7dd3fc; }
+.dark .bg-indigo-100 { background-color: rgb(49 46 129 / 0.55); }
+.dark .text-indigo-800 { color: #a5b4fc; }
+
+/* Focus rings */
+.dark .focus\:ring-brand-100:focus {
+  --tw-ring-color: rgb(201 122 68 / 0.25);
+}
